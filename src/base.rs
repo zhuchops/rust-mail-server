@@ -111,6 +111,14 @@ impl Base {
         }
     }
 
+    pub async fn get_username_by_id(&self, id: i32) -> Option<String> {
+        let user = users::Entity::find_by_id(id).one(&self.db).await.unwrap();
+        match user {
+            Some(user) => Some(user.username),
+            None => None,
+        }
+    }
+
     pub async fn username_validation(&self, username: &String) -> bool {
         match users::Entity::find()
             .filter(users::Column::Username.eq(username))

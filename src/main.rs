@@ -15,7 +15,10 @@ use jsonwebtoken::{DecodingKey, Validation, decode};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
-use crate::base::{Base, BaseError};
+use crate::{
+    base::{Base, BaseError},
+    entity::mail,
+};
 
 mod base;
 mod crypto;
@@ -66,6 +69,8 @@ struct MailResponse {
     theme: String,
     text: String,
     status: String,
+    sender: String,
+    receiver: String,
 }
 
 #[derive(Clone)]
@@ -77,6 +82,7 @@ struct AppState {
 #[tokio::main]
 async fn main() {
     dotenv().ok();
+    pretty_env_logger::init();
     let jwt_secret = var("JWT_SECRET").unwrap();
     let state = AppState {
         db: Base::new().await,
@@ -113,22 +119,35 @@ async fn auth(
     mut req: Request<Body>,
     next: middleware::Next,
 ) -> Result<Response, StatusCode> {
+    log::debug!("starting authenticating");
+
     let auth_header = req
         .headers()
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
+    log::debug!("auth header: {}", auth_header);
+
     let token = auth_header
         .strip_prefix("Bearer ")
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
+    log::debug!("token: {}", token);
+
+    let mut validation = Validation::default();
+    validation.validate_exp = false;
+    validation.required_spec_claims.clear();
+
     let data = decode::<crypto::Claims>(
         token,
         &DecodingKey::from_secret(state.jwt_secret.as_bytes()),
-        &Validation::default(),
+        &validation,
     )
-    .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    .map_err(|e| {
+        log::error!("{}", e);
+        StatusCode::UNAUTHORIZED
+    })?;
 
     req.extensions_mut().insert(data.claims.id);
     Ok(next.run(req).await)
@@ -197,11 +216,25 @@ async fn handle_login(State(state): State<AppState>, Json(body): Json<PostLoginU
 
 // mail
 
+async fn mail_to_response(state: &AppState, mail: mail::Model) -> MailResponse {
+    let sender = state.db.get_username_by_id(mail.sender_id).await.unwrap();
+    let receiver = state.db.get_username_by_id(mail.receiver_id).await.unwrap();
+
+    MailResponse {
+        id: mail.id,
+        theme: mail.theme,
+        text: mail.text,
+        status: mail.read_status,
+        sender: sender,
+        receiver: receiver,
+    }
+}
+
 async fn handle_new_mail(
     State(state): State<AppState>,
     Extension(user_id): Extension<i32>,
     Json(body): Json<PostMailRequest>,
-) -> String {
+) -> Response {
     let receiver_username = body.receiver_username;
     match state.db.get_id_by_username(receiver_username).await {
         Some(receiver_id) => {
@@ -213,9 +246,15 @@ async fn handle_new_mail(
                 .new_mail(sender_id, receiver_id, theme, text)
                 .await
                 .unwrap();
-            "Ok".to_string()
+            (StatusCode::OK, Json("")).into_response()
         }
-        None => "Error: no such user".to_string(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "No such reciever found".to_string(),
+            }),
+        )
+            .into_response(),
     }
 }
 
@@ -229,18 +268,13 @@ async fn handle_get_all(
         .get_mail(user_id, false, false, false)
         .await
         .unwrap();
-    let response: Vec<MailResponse> = mails
-        .into_iter()
-        .map(|m| MailResponse {
-            id: m.id,
-            theme: m.theme,
-            text: m.text,
-            status: m.read_status,
-        })
-        .collect();
-    (StatusCode::FOUND, Json(response)).into_response()
-}
 
+    let mut response: Vec<MailResponse> = vec![];
+    for mail in mails {
+        response.push(mail_to_response(&state, mail).await);
+    }
+    (StatusCode::OK, Json(response)).into_response()
+}
 async fn handle_get_read(
     State(state): State<AppState>,
     axum::Extension(user_id): axum::Extension<i32>,
@@ -251,16 +285,13 @@ async fn handle_get_read(
         .get_mail(user_id, true, false, false)
         .await
         .unwrap();
-    let response: Vec<MailResponse> = mails
-        .into_iter()
-        .map(|m| MailResponse {
-            id: m.id,
-            theme: m.theme,
-            text: m.text,
-            status: m.read_status,
-        })
-        .collect();
-    (StatusCode::FOUND, Json(response)).into_response()
+
+    let mut response = vec![];
+    for mail in mails {
+        response.push(mail_to_response(&state, mail).await);
+    }
+
+    (StatusCode::OK, Json(response)).into_response()
 }
 
 async fn handle_get_unread(
@@ -273,16 +304,13 @@ async fn handle_get_unread(
         .get_mail(user_id, false, true, false)
         .await
         .unwrap();
-    let response: Vec<MailResponse> = mails
-        .into_iter()
-        .map(|m| MailResponse {
-            id: m.id,
-            theme: m.theme,
-            text: m.text,
-            status: m.read_status,
-        })
-        .collect();
-    (StatusCode::FOUND, Json(response)).into_response()
+
+    let mut response = vec![];
+    for mail in mails {
+        response.push(mail_to_response(&state, mail).await);
+    }
+
+    (StatusCode::OK, Json(response)).into_response()
 }
 
 async fn handle_get_sent(
@@ -295,14 +323,11 @@ async fn handle_get_sent(
         .get_mail(user_id, false, false, true)
         .await
         .unwrap();
-    let response: Vec<MailResponse> = mails
-        .into_iter()
-        .map(|m| MailResponse {
-            id: m.id,
-            theme: m.theme,
-            text: m.text,
-            status: m.read_status,
-        })
-        .collect();
-    (StatusCode::FOUND, Json(response)).into_response()
+
+    let mut response = vec![];
+    for mail in mails {
+        response.push(mail_to_response(&state, mail).await);
+    }
+
+    (StatusCode::OK, Json(response)).into_response()
 }
