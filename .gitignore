@@ -3,3 +3,5 @@
 /Cargo.lock
 /migration/Cargo.lock
 /migration/target
+/compose.yaml
+/Containerfile

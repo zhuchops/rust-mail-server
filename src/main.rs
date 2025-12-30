@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 
+use anyhow::{bail};
 use axum::{
     Extension, Json, Router,
     body::Body,
@@ -79,15 +80,22 @@ struct AppState {
     jwt_secret: String,
 }
 
+use migration::{Migrator, MigratorTrait};
+
 #[tokio::main]
-async fn main() {
+async fn main() -> anyhow::Result<()> {
     dotenv().ok();
     pretty_env_logger::init();
-    let jwt_secret = var("JWT_SECRET").unwrap();
+    let jwt_secret = match var("JWT_SECRET") {
+        Ok(jwt_secret) => jwt_secret,
+        Err(err) => bail!("No jwt secret provided via env var. Error: {}", err)
+    };
     let state = AppState {
-        db: Base::new().await,
+        db: Base::new().await?,
         jwt_secret: jwt_secret,
     };
+
+    Migrator::up(&state.db.db, None).await?;
 
     let public = Router::new()
         .route("/", get(root_handler))
@@ -107,11 +115,12 @@ async fn main() {
         .merge(protected)
         .with_state(state);
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], 3000));
+    let addr = SocketAddr::from(([0, 0, 0, 0], 3000));
 
     let listener = TcpListener::bind(addr).await.unwrap();
 
     serve(listener, app).await.unwrap();
+    Ok(())
 }
 
 async fn auth(

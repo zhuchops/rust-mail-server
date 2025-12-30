@@ -21,16 +21,17 @@ pub enum BaseError {
 
 #[derive(Clone)]
 pub struct Base {
-    db: DatabaseConnection,
+    pub db: DatabaseConnection,
     secret: String,
 }
 
 impl Base {
-    pub async fn new() -> Self {
-        let db_url = var("DATABASE_URL").unwrap();
-        let db = Database::connect(db_url).await.unwrap();
-        let secret = var("JWT_SECRET").unwrap();
-        Base { db, secret }
+    pub async fn new() -> anyhow::Result<Self> {
+        let db_url = var("DATABASE_URL")?;
+        log::debug!("db url: {}", db_url);
+        let db = Database::connect(db_url).await?;
+        let secret = var("JWT_SECRET")?;
+        Ok(Base { db, secret })
     }
 
     pub async fn new_mail(
